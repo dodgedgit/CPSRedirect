@@ -1,0 +1,71 @@
+{
+  "log": {
+    "level": "info"
+  },
+  "dns": {
+    "strategy": "ipv4_only",
+    "servers": [
+      {
+        "type": "hosts",
+        "tag": "cps-hosts",
+        "predefined": {
+          "www.growtopia1.com": "51.75.87.53",
+          "growtopia1.com": "51.75.87.53",
+          "www.growtopia2.com": "15.235.28.24",
+          "growtopia2.com": "15.235.28.24"
+        }
+      },
+      {
+        "type": "udp",
+        "tag": "default-dns",
+        "server": "1.1.1.1",
+        "server_port": 53
+      }
+    ],
+    "rules": [
+      {
+        "domain": [
+          "www.growtopia1.com",
+          "growtopia1.com",
+          "www.growtopia2.com",
+          "growtopia2.com"
+        ],
+        "server": "cps-hosts"
+      }
+    ],
+    "final": "default-dns"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": [
+        "172.19.0.1/30",
+        "fdfe:dcba:9876::1/126"
+      ],
+      "mtu": 1500,
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "system",
+      "include_package": [
+        "com.rtsoft.growtopia"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "rules": [
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      }
+    ],
+    "final": "direct"
+  }
+}

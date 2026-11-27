@@ -1,0 +1,3 @@
+-keep class io.nekohasekai.libbox.** { *; }
+-keepclassmembers class io.nekohasekai.libbox.** { *; }
+-dontwarn io.nekohasekai.libbox.**
