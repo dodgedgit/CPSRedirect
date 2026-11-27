@@ -19,7 +19,7 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
-      - name: Set up Go 1.25
+      - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
@@ -37,12 +37,16 @@ jobs:
 
       - name: Build official sing-box v1.14.1 libbox.aar (arm64-v8a)
         run: |
+          export GOTOOLCHAIN=auto
           export PATH="$(go env GOPATH)/bin:$PATH"
-          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.13
-          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.13
-          gomobile init
           git clone --depth 1 --branch v1.14.1 https://github.com/SagerNet/sing-box.git /tmp/sing-box
           cd /tmp/sing-box
+          GOMOBILE_VER=$(awk '/github.com\/sagernet\/gomobile/ {print $2; exit}' go.mod)
+          GOMOBILE_VER=${GOMOBILE_VER:-v0.1.13}
+          echo "Using gomobile version: $GOMOBILE_VER"
+          go install -v "github.com/sagernet/gomobile/cmd/gomobile@${GOMOBILE_VER}"
+          go install -v "github.com/sagernet/gomobile/cmd/gobind@${GOMOBILE_VER}"
+          gomobile init
           go run ./cmd/internal/build_libbox -target android -platform arm64
           mkdir -p "$GITHUB_WORKSPACE/app/libs"
           cp libbox.aar "$GITHUB_WORKSPACE/app/libs/libbox.aar"
