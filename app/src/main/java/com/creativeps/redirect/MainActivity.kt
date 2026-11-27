@@ -289,8 +289,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             ConnectionMonitor.logs.collect { entries ->
                 if (entries.isNotEmpty()) {
-                    logTextView.text = entries.joinToString("
-")
+                    logTextView.text = entries.joinToString("\n")
                 }
             }
         }
