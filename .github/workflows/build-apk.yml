@@ -19,23 +19,27 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
-      - name: Set up Go 1.23
+      - name: Set up Go 1.25
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23.x"
+          go-version: "1.25.x"
+          cache: false
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK r27c & Platform 34
+      - name: Install Android NDK 28 & SDK Platforms via pre-installed sdkmanager
         run: |
-          sdkmanager --install "ndk;27.2.12479018" "platforms;android-34" "build-tools;34.0.0"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install \
+            "ndk;28.0.13004108" \
+            "platforms;android-34" \
+            "platforms;android-21" \
+            "build-tools;34.0.0"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> $GITHUB_ENV
 
       - name: Build official sing-box v1.14.1 libbox.aar (arm64-v8a)
         run: |
-          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.4
-          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.4
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.13
+          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.13
           gomobile init
           git clone --depth 1 --branch v1.14.1 https://github.com/SagerNet/sing-box.git /tmp/sing-box
           cd /tmp/sing-box
