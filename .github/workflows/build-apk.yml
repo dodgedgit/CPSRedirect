@@ -42,12 +42,12 @@ jobs:
           git clone --depth 1 --branch v1.14.1 https://github.com/SagerNet/sing-box.git /tmp/sing-box
           cd /tmp/sing-box
           GOMOBILE_VER=$(awk '/github.com\/sagernet\/gomobile/ {print $2; exit}' go.mod)
-          GOMOBILE_VER=${GOMOBILE_VER:-v0.1.13}
+          GOMOBILE_VER=${GOMOBILE_VER:-v0.1.12}
           echo "Using gomobile version: $GOMOBILE_VER"
           go install -v "github.com/sagernet/gomobile/cmd/gomobile@${GOMOBILE_VER}"
           go install -v "github.com/sagernet/gomobile/cmd/gobind@${GOMOBILE_VER}"
           gomobile init
-          go run ./cmd/internal/build_libbox -target android -platform arm64
+          go run ./cmd/internal/build_libbox -target android -platform android/arm64
           mkdir -p "$GITHUB_WORKSPACE/app/libs"
           cp libbox.aar "$GITHUB_WORKSPACE/app/libs/libbox.aar"
           test -f "$GITHUB_WORKSPACE/app/libs/libbox.aar"
@@ -56,13 +56,10 @@ jobs:
         run: |
           mkdir -p /tmp/libbox-inspect
           unzip -q "$GITHUB_WORKSPACE/app/libs/libbox.aar" -d /tmp/libbox-inspect
-          javap -cp /tmp/libbox-inspect/classes.jar -public \
-            io.nekohasekai.libbox.Libbox \
-            io.nekohasekai.libbox.SetupOptions \
-            io.nekohasekai.libbox.BoxService \
-            io.nekohasekai.libbox.PlatformInterface \
-            io.nekohasekai.libbox.TunOptions \
-            io.nekohasekai.libbox.InterfaceUpdateListener
+          CLASSES=$(jar tf /tmp/libbox-inspect/classes.jar | grep '\.class$' | grep -v '\$' | sed 's/\.class$//;s/\//./g')
+          echo "Generated top-level classes in libbox.aar:"
+          echo "$CLASSES"
+          javap -cp /tmp/libbox-inspect/classes.jar -public $CLASSES
 
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v3

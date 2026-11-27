@@ -16,19 +16,10 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import androidx.core.app.NotificationCompat
-import io.nekohasekai.libbox.BoxService
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
-import io.nekohasekai.libbox.LocalDNSTransport
-import io.nekohasekai.libbox.NetworkInterface as BoxNetworkInterface
-import io.nekohasekai.libbox.NetworkInterfaceIterator
-import io.nekohasekai.libbox.Notification as BoxNotification
 import io.nekohasekai.libbox.PlatformInterface
-import io.nekohasekai.libbox.RoutePrefixIterator
-import io.nekohasekai.libbox.SetupOptions
-import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
-import io.nekohasekai.libbox.WIFIState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,14 +33,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
-import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 
-class CPSVpnService : VpnService(), PlatformInterface {
+class CPSVpnService : VpnService() {
 
     companion object {
         const val ACTION_CONNECT = "com.creativeps.redirect.CONNECT"
@@ -63,7 +54,7 @@ class CPSVpnService : VpnService(), PlatformInterface {
     private val activeSessionId = AtomicLong(0L)
 
     @Volatile
-    private var boxService: BoxService? = null
+    private var boxServiceInstance: Any? = null
 
     @Volatile
     private var tunPfd: ParcelFileDescriptor? = null
@@ -78,19 +69,77 @@ class CPSVpnService : VpnService(), PlatformInterface {
     @Volatile
     private var interfaceUpdateListener: InterfaceUpdateListener? = null
 
+    private val platformProxy: PlatformInterface by lazy {
+        Proxy.newProxyInstance(
+            PlatformInterface::class.java.classLoader,
+            arrayOf(PlatformInterface::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "openTun" -> openTunInternal(args?.getOrNull(0) as TunOptions)
+                "usePlatformAutoDetectInterfaceControl" -> true
+                "autoDetectInterfaceControl" -> {
+                    val fd = (args?.getOrNull(0) as? Number)?.toInt() ?: -1
+                    if (!protect(fd)) {
+                        throw IllegalStateException("VpnService.protect(fd=$fd) failed")
+                    }
+                    null
+                }
+                "startDefaultInterfaceMonitor" -> {
+                    startDefaultInterfaceMonitorInternal(args?.getOrNull(0) as? InterfaceUpdateListener)
+                    null
+                }
+                "closeDefaultInterfaceMonitor" -> {
+                    closeDefaultInterfaceMonitorInternal(args?.getOrNull(0) as? InterfaceUpdateListener)
+                    null
+                }
+                "writeLog" -> {
+                    writeLogInternal(args?.getOrNull(0) as? String)
+                    null
+                }
+                "uidByPackageName", "uIDByPackageName" -> {
+                    uidByPackageNameInternal(args?.getOrNull(0) as? String)
+                }
+                "packageNameByUid", "packageNameByUID" -> {
+                    packageNameByUidInternal((args?.getOrNull(0) as? Number)?.toInt() ?: -1)
+                }
+                "useProcFS" -> Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                "findConnectionOwner" -> -1
+                "underNetworkExtension" -> false
+                "includeAllNetworks" -> false
+                else -> defaultReturnValue(method.returnType)
+            }
+        } as PlatformInterface
+    }
+
+    private fun defaultReturnValue(returnType: Class<*>): Any? {
+        return when (returnType) {
+            java.lang.Boolean.TYPE -> false
+            java.lang.Integer.TYPE -> -1
+            java.lang.Long.TYPE -> -1L
+            java.lang.Double.TYPE -> 0.0
+            java.lang.Float.TYPE -> 0f
+            String::class.java -> ""
+            else -> null
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         val baseDir = File(filesDir, "sing-box").apply { mkdirs() }
         val workDir = File(filesDir, "sing-box-work").apply { mkdirs() }
         val tempDir = File(cacheDir, "sing-box-temp").apply { mkdirs() }
 
-        val setupOptions = SetupOptions().apply {
-            basePath = baseDir.absolutePath
-            workingPath = workDir.absolutePath
-            tempPath = tempDir.absolutePath
-            fixAndroidStack = true
+        runCatching {
+            val setupOptionsClass = Class.forName("io.nekohasekai.libbox.SetupOptions")
+            val setupOptions = setupOptionsClass.getDeclaredConstructor().newInstance()
+            runCatching { setupOptionsClass.getMethod("setBasePath", String::class.java).invoke(setupOptions, baseDir.absolutePath) }
+            runCatching { setupOptionsClass.getMethod("setWorkingPath", String::class.java).invoke(setupOptions, workDir.absolutePath) }
+            runCatching { setupOptionsClass.getMethod("setTempPath", String::class.java).invoke(setupOptions, tempDir.absolutePath) }
+            runCatching { setupOptionsClass.getMethod("setFixAndroidStack", Boolean::class.javaPrimitiveType).invoke(setupOptions, true) }
+            Libbox::class.java.getMethod("setup", setupOptionsClass).invoke(null, setupOptions)
+        }.onFailure { err ->
+            ConnectionMonitor.log("Libbox.setup notice: ${err.message}")
         }
-        Libbox.setup(setupOptions)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,7 +157,7 @@ class CPSVpnService : VpnService(), PlatformInterface {
             ACTION_CONNECT, null -> {
                 serviceScope.launch {
                     lifecycleMutex.withLock {
-                        if (boxService != null || startupJob?.isActive == true) {
+                        if (boxServiceInstance != null || startupJob?.isActive == true) {
                             ConnectionMonitor.log("Connect ignored: engine already starting or running")
                             return@withLock
                         }
@@ -128,7 +177,7 @@ class CPSVpnService : VpnService(), PlatformInterface {
     }
 
     private suspend fun startEngine(sessionId: Long) {
-        var candidateService: BoxService? = null
+        var candidateService: Any? = null
         try {
             if (isSessionCancelled(sessionId)) return
 
@@ -153,23 +202,23 @@ class CPSVpnService : VpnService(), PlatformInterface {
             if (isSessionCancelled(sessionId)) return
 
             ConnectionMonitor.setState(VpnState.Connecting("Creating sing-box service"))
-            val createdService = Libbox.newService(config.rawJson, this@CPSVpnService)
+            val createdService = createLibboxService(config.rawJson)
             candidateService = createdService
 
             val attached = lifecycleMutex.withLock {
                 if (isSessionCancelled(sessionId)) {
                     false
                 } else {
-                    boxService = createdService
+                    boxServiceInstance = createdService
                     true
                 }
             }
             if (!attached) {
-                runCatching { createdService.close() }
+                closeBoxService(createdService)
                 return
             }
 
-            createdService.start()
+            startBoxService(createdService)
 
             if (isSessionCancelled(sessionId)) {
                 cleanupResources()
@@ -197,18 +246,41 @@ class CPSVpnService : VpnService(), PlatformInterface {
 
             startPeriodicHealthMonitor(sessionId, config)
         } catch (ce: CancellationException) {
-            runCatching { candidateService?.close() }
+            closeBoxService(candidateService)
             cleanupResources()
             throw ce
-        } catch (e: Exception) {
-            val reason = e.message ?: "Unknown sing-box startup error"
+        } catch (e: Throwable) {
+            val cause = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
+            val reason = cause.message ?: "Unknown sing-box startup error"
             ConnectionMonitor.log("Startup failed: $reason")
-            runCatching { candidateService?.close() }
+            closeBoxService(candidateService)
             stopEngine("Startup failed: $reason", isError = true)
         }
     }
 
-    override fun openTun(options: TunOptions): Int {
+    private fun createLibboxService(rawJson: String): Any {
+        val newServiceMethod = Libbox::class.java.methods.firstOrNull {
+            it.name == "newService" && it.parameterTypes.size == 2
+        }
+        if (newServiceMethod != null) {
+            return newServiceMethod.invoke(null, rawJson, platformProxy)
+                ?: throw IllegalStateException("Libbox.newService returned null")
+        }
+        throw IllegalStateException("Libbox.newService method not found in libbox.aar")
+    }
+
+    private fun startBoxService(service: Any) {
+        service.javaClass.getMethod("start").invoke(service)
+    }
+
+    private fun closeBoxService(service: Any?) {
+        if (service == null) return
+        runCatching {
+            service.javaClass.getMethod("close").invoke(service)
+        }
+    }
+
+    private fun openTunInternal(options: TunOptions): Int {
         if (!isGrowtopiaInstalled()) {
             throw IllegalStateException("Growtopia is not installed; refusing to open TUN")
         }
@@ -216,17 +288,17 @@ class CPSVpnService : VpnService(), PlatformInterface {
         val planned = TunRoutePlanner.plan(
             mtu = options.mtu,
             autoRoute = options.autoRoute,
-            ipv4Addresses = collectPrefixes(options.inet4Address),
-            ipv6Addresses = collectPrefixes(options.inet6Address),
-            ipv4RouteRanges = collectPrefixes(options.inet4RouteRange),
-            ipv6RouteRanges = collectPrefixes(options.inet6RouteRange),
-            ipv4RouteAddresses = collectPrefixes(options.inet4RouteAddress),
-            ipv6RouteAddresses = collectPrefixes(options.inet6RouteAddress),
-            ipv4ExcludeAddresses = collectPrefixes(options.inet4RouteExcludeAddress),
-            ipv6ExcludeAddresses = collectPrefixes(options.inet6RouteExcludeAddress),
+            ipv4Addresses = collectPrefixes(invokeIterator(options, "getInet4Address")),
+            ipv6Addresses = collectPrefixes(invokeIterator(options, "getInet6Address")),
+            ipv4RouteRanges = collectPrefixes(invokeIterator(options, "getInet4RouteRange")),
+            ipv6RouteRanges = collectPrefixes(invokeIterator(options, "getInet6RouteRange")),
+            ipv4RouteAddresses = collectPrefixes(invokeIterator(options, "getInet4RouteAddress")),
+            ipv6RouteAddresses = collectPrefixes(invokeIterator(options, "getInet6RouteAddress")),
+            ipv4ExcludeAddresses = collectPrefixes(invokeIterator(options, "getInet4RouteExcludeAddress")),
+            ipv6ExcludeAddresses = collectPrefixes(invokeIterator(options, "getInet6RouteExcludeAddress")),
             dnsServers = extractDnsServers(options),
-            includePackages = collectStrings(options.includePackage),
-            excludePackages = collectStrings(options.excludePackage)
+            includePackages = collectStrings(invokeIterator(options, "getIncludePackage")),
+            excludePackages = collectStrings(invokeIterator(options, "getExcludePackage"))
         )
 
         val builder = Builder()
@@ -292,7 +364,7 @@ class CPSVpnService : VpnService(), PlatformInterface {
         if (pfd == null || !pfd.fileDescriptor.valid()) {
             throw IllegalStateException("TUN file descriptor is invalid or closed")
         }
-        if (boxService == null) {
+        if (boxServiceInstance == null) {
             throw IllegalStateException("sing-box BoxService is null")
         }
 
@@ -344,7 +416,7 @@ class CPSVpnService : VpnService(), PlatformInterface {
         }
     }
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+    private fun startDefaultInterfaceMonitorInternal(listener: InterfaceUpdateListener?) {
         interfaceUpdateListener = listener
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
 
@@ -376,7 +448,7 @@ class CPSVpnService : VpnService(), PlatformInterface {
         defaultNetworkCallback = callback
     }
 
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+    private fun closeDefaultInterfaceMonitorInternal(listener: InterfaceUpdateListener?) {
         unregisterDefaultNetworkCallbackInternal()
         if (interfaceUpdateListener == listener) {
             interfaceUpdateListener = null
@@ -444,9 +516,9 @@ class CPSVpnService : VpnService(), PlatformInterface {
         unregisterDefaultNetworkCallbackInternal()
         interfaceUpdateListener = null
 
-        val serviceToClose = boxService
-        boxService = null
-        runCatching { serviceToClose?.close() }
+        val serviceToClose = boxServiceInstance
+        boxServiceInstance = null
+        closeBoxService(serviceToClose)
 
         val pfdToClose = tunPfd
         tunPfd = null
@@ -471,15 +543,7 @@ class CPSVpnService : VpnService(), PlatformInterface {
         super.onDestroy()
     }
 
-    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
-
-    override fun autoDetectInterfaceControl(fd: Int) {
-        if (!protect(fd)) {
-            throw IllegalStateException("VpnService.protect(fd=$fd) failed")
-        }
-    }
-
-    override fun writeLog(message: String?) {
+    private fun writeLogInternal(message: String?) {
         if (!message.isNullOrBlank()) {
             val trimmed = message.trim()
             ConnectionMonitor.log("[sing-box] $trimmed")
@@ -489,7 +553,7 @@ class CPSVpnService : VpnService(), PlatformInterface {
         }
     }
 
-    override fun uidByPackageName(packageName: String?): Int {
+    private fun uidByPackageNameInternal(packageName: String?): Int {
         if (packageName.isNullOrBlank()) return -1
         return try {
             packageManager.getApplicationInfo(packageName, 0).uid
@@ -498,42 +562,9 @@ class CPSVpnService : VpnService(), PlatformInterface {
         }
     }
 
-    override fun packageNameByUid(uid: Int): String {
+    private fun packageNameByUidInternal(uid: Int): String {
         return packageManager.getPackagesForUid(uid)?.firstOrNull() ?: ""
     }
-
-    override fun getInterfaces(): NetworkInterfaceIterator {
-        val interfaces = runCatching {
-            Collections.list(NetworkInterface.getNetworkInterfaces())
-        }.getOrDefault(emptyList())
-
-        val boxInterfaces = interfaces.mapNotNull { ni ->
-            runCatching {
-                if (!ni.isUp) return@mapNotNull null
-                val cidrs = ni.interfaceAddresses.mapNotNull { ia ->
-                    val hostAddr = ia.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
-                    "$hostAddr/${ia.networkPrefixLength}"
-                }
-                BoxNetworkInterface().apply {
-                    index = ni.index
-                    mtu = ni.mtu
-                    name = ni.name
-                    addresses = ListStringIterator(cidrs)
-                }
-            }.getOrNull()
-        }
-        return ListNetworkInterfaceIterator(boxInterfaces)
-    }
-
-    override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-    override fun findConnectionOwner(p1: Int, p2: String?, p3: Int, p4: String?, p5: Int): Int = -1
-    override fun underNetworkExtension(): Boolean = false
-    override fun includeAllNetworks(): Boolean = false
-    override fun clearDNSCache() {}
-    override fun readWIFIState(): WIFIState? = null
-    override fun localDNSTransport(): LocalDNSTransport? = null
-    override fun systemCertificates(): StringIterator? = null
-    override fun sendNotification(notification: BoxNotification?) {}
 
     private fun isGrowtopiaInstalled(): Boolean {
         return try {
@@ -544,55 +575,58 @@ class CPSVpnService : VpnService(), PlatformInterface {
         }
     }
 
-    private fun collectPrefixes(iterator: RoutePrefixIterator?): List<CidrPrefix> {
+    private fun invokeIterator(target: Any, getterName: String): Any? {
+        return runCatching {
+            target.javaClass.getMethod(getterName).invoke(target)
+        }.getOrNull()
+    }
+
+    private fun collectPrefixes(iterator: Any?): List<CidrPrefix> {
         if (iterator == null) return emptyList()
         val list = mutableListOf<CidrPrefix>()
-        while (iterator.hasNext()) {
-            val p = iterator.next()
-            list.add(CidrPrefix(p.address(), p.prefix()))
+        val hasNextMethod = iterator.javaClass.getMethod("hasNext")
+        val nextMethod = iterator.javaClass.getMethod("next")
+        while (hasNextMethod.invoke(iterator) as Boolean) {
+            val p = nextMethod.invoke(iterator) ?: continue
+            val addr = p.javaClass.getMethod("address").invoke(p) as String
+            val prefix = (p.javaClass.getMethod("prefix").invoke(p) as Number).toInt()
+            list.add(CidrPrefix(addr, prefix))
         }
         return list
     }
 
-    private fun collectStrings(iterator: StringIterator?): List<String> {
+    private fun collectStrings(iterator: Any?): List<String> {
         if (iterator == null) return emptyList()
         val list = mutableListOf<String>()
-        while (iterator.hasNext()) {
-            val s = iterator.next()
+        val hasNextMethod = iterator.javaClass.getMethod("hasNext")
+        val nextMethod = iterator.javaClass.getMethod("next")
+        while (hasNextMethod.invoke(iterator) as Boolean) {
+            val s = nextMethod.invoke(iterator) as? String
             if (!s.isNullOrBlank()) list.add(s)
         }
         return list
     }
 
     private fun extractDnsServers(options: TunOptions): List<String> {
-        val raw = runCatching { options.dnsServerAddress }.getOrNull() ?: return emptyList()
+        val raw = runCatching {
+            options.javaClass.getMethod("getDNSServerAddress").invoke(options)
+        }.getOrNull() ?: return emptyList()
+
         return when (raw) {
             is String -> listOf(raw).filter { it.isNotBlank() }
-            is StringIterator -> collectStrings(raw)
             else -> {
-                val valueFieldOrMethod = runCatching {
-                    raw.javaClass.getMethod("getValue").invoke(raw) as? String
-                }.getOrNull() ?: runCatching {
-                    raw.javaClass.getField("value").get(raw) as? String
-                }.getOrNull()
-                listOfNotNull(valueFieldOrMethod).filter { it.isNotBlank() }
+                if (runCatching { raw.javaClass.getMethod("hasNext") }.isSuccess) {
+                    collectStrings(raw)
+                } else {
+                    val strVal = runCatching {
+                        raw.javaClass.getMethod("getValue").invoke(raw) as? String
+                    }.getOrNull() ?: runCatching {
+                        raw.javaClass.getField("value").get(raw) as? String
+                    }.getOrNull()
+                    listOfNotNull(strVal).filter { it.isNotBlank() }
+                }
             }
         }
-    }
-
-    private class ListStringIterator(private val items: List<String>) : StringIterator {
-        private var index = 0
-        override fun hasNext(): Boolean = index < items.size
-        override fun next(): String = items[index++]
-        override fun len(): Int = items.size
-    }
-
-    private class ListNetworkInterfaceIterator(
-        private val items: List<BoxNetworkInterface>
-    ) : NetworkInterfaceIterator {
-        private var index = 0
-        override fun hasNext(): Boolean = index < items.size
-        override fun next(): BoxNetworkInterface = items[index++]
     }
 
     private fun createNotification(text: String): Notification {
