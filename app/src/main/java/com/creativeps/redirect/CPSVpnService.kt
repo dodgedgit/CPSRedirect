@@ -16,8 +16,11 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import androidx.core.app.NotificationCompat
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.TunOptions
 import kotlinx.coroutines.CancellationException
@@ -103,7 +106,7 @@ class CPSVpnService : VpnService() {
                     packageNameByUidInternal((args?.getOrNull(0) as? Number)?.toInt() ?: -1)
                 }
                 "useProcFS" -> Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-                "findConnectionOwner" -> -1
+                "findConnectionOwner" -> null
                 "underNetworkExtension" -> false
                 "includeAllNetworks" -> false
                 else -> defaultReturnValue(method.returnType)
@@ -259,22 +262,47 @@ class CPSVpnService : VpnService() {
     }
 
     private fun createLibboxService(rawJson: String): Any {
-        val newServiceMethod = Libbox::class.java.methods.firstOrNull {
-            it.name == "newService" && it.parameterTypes.size == 2
-        }
-        if (newServiceMethod != null) {
-            return newServiceMethod.invoke(null, rawJson, platformProxy)
-                ?: throw IllegalStateException("Libbox.newService returned null")
-        }
-        throw IllegalStateException("Libbox.newService method not found in libbox.aar")
+        val handler = Proxy.newProxyInstance(
+            CommandServerHandler::class.java.classLoader,
+            arrayOf(CommandServerHandler::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "writeDebugMessage" -> {
+                    writeLogInternal(args?.getOrNull(0) as? String)
+                    null
+                }
+                "serviceStop" -> {
+                    ConnectionMonitor.log("CommandServer requested serviceStop")
+                    null
+                }
+                "serviceReload" -> {
+                    ConnectionMonitor.log("CommandServer requested serviceReload")
+                    null
+                }
+                "connectSSHAgent" -> -1
+                "setSystemProxyEnabled", "triggerNativeCrash" -> null
+                else -> defaultReturnValue(method.returnType)
+            }
+        } as CommandServerHandler
+
+        val server = Libbox.newCommandServer(handler, platformProxy)
+            ?: throw IllegalStateException("Libbox.newCommandServer returned null")
+
+        server.start()
+        val override = OverrideOptions()
+        server.startOrReloadService(rawJson, override)
+        return server
     }
 
     private fun startBoxService(service: Any) {
-        service.javaClass.getMethod("start").invoke(service)
+        // CommandServer.start() and startOrReloadService() are already called in createLibboxService
     }
 
     private fun closeBoxService(service: Any?) {
         if (service == null) return
+        runCatching {
+            service.javaClass.getMethod("closeService").invoke(service)
+        }
         runCatching {
             service.javaClass.getMethod("close").invoke(service)
         }
