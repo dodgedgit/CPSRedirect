@@ -107,7 +107,7 @@ class CPSVpnService : VpnService() {
                     packageNameByUidInternal((args?.getOrNull(0) as? Number)?.toInt() ?: -1)
                 }
                 "useProcFS" -> Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-                "findConnectionOwner" -> null
+                "findConnectionOwner" -> throw UnsupportedOperationException("no owner lookup")
                 "underNetworkExtension" -> false
                 "includeAllNetworks" -> false
                 else -> defaultReturnValue(method.returnType)
