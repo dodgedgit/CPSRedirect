@@ -48,7 +48,7 @@
       "strict_route": true,
       "stack": "system",
       "include_package": [
-        "com.rtsoft.growtopia"
+        "com.iprogramincpp.gtrecomp"
       ]
     }
   ],

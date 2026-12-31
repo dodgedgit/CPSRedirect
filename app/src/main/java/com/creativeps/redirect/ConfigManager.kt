@@ -12,7 +12,7 @@ data class ValidatedCpsConfig(
 )
 
 object ConfigManager {
-    const val GROWTOPIA_PACKAGE = "com.rtsoft.growtopia"
+    const val GROWTOPIA_PACKAGE = "com.iprogramincpp.gtrecomp"
     val REQUIRED_HOSTS = setOf(
         "www.growtopia1.com",
         "growtopia1.com",

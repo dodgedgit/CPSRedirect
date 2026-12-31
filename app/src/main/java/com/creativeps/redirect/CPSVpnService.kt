@@ -403,8 +403,9 @@ class CPSVpnService : VpnService() {
         for (ip in targets) {
             val socket = Socket()
             try {
-                if (!protect(socket)) {
-                    throw IllegalStateException("VpnService.protect(socket) returned false for $ip:443")
+                val ok = runCatching { protect(socket) }.getOrDefault(false)
+                if (!ok) {
+                    ConnectionMonitor.log("protect(socket) returned false for $ip:443 — continuing")
                 }
                 socket.connect(InetSocketAddress(ip, 443), 3500)
                 reachableCount++

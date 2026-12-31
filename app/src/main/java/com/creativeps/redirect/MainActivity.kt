@@ -54,7 +54,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshIsolationStatus() {
         if (vpnManager.isGrowtopiaInstalled()) {
-            routingValueText.text = "Isolated (com.rtsoft.growtopia)"
+            routingValueText.text = "Isolated (com.iprogramincpp.gtrecomp)"
             routingValueText.setTextColor(Color.parseColor("#3FB950"))
         } else {
             routingValueText.text = "Blocked (Growtopia absent)"
@@ -199,7 +199,7 @@ class MainActivity : AppCompatActivity() {
             is VpnState.Disconnected, is VpnState.Error -> {
                 if (!vpnManager.isGrowtopiaInstalled()) {
                     ConnectionMonitor.setState(
-                        VpnState.Error("Growtopia (com.rtsoft.growtopia) is missing")
+                        VpnState.Error("Growtopia (com.iprogramincpp.gtrecomp) is missing")
                     )
                     Toast.makeText(
                         this,
