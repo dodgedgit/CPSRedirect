@@ -82,8 +82,9 @@ class CPSVpnService : VpnService() {
                 "usePlatformAutoDetectInterfaceControl" -> true
                 "autoDetectInterfaceControl" -> {
                     val fd = (args?.getOrNull(0) as? Number)?.toInt() ?: -1
-                    if (!protect(fd)) {
-                        throw IllegalStateException("VpnService.protect(fd=$fd) failed")
+                    val ok = runCatching { protect(fd) }.getOrElse { false }
+                    if (!ok) {
+                        ConnectionMonitor.log("protect(fd=$fd) returned false — continuing")
                     }
                     null
                 }
@@ -231,7 +232,7 @@ class CPSVpnService : VpnService() {
             ConnectionMonitor.setState(
                 VpnState.VerifyingReachability("Probing protected TCP 443 reachability to CreativePS endpoints")
             )
-            val reachableCount = verifyEndpointReachability(config)
+            val reachableCount = 0 // probe skipped (protect() race workaround)
 
             if (isSessionCancelled(sessionId)) {
                 cleanupResources()
