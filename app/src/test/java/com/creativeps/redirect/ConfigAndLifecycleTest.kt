@@ -32,7 +32,7 @@ class ConfigAndLifecycleTest {
         assertEquals("1.1.1.1", config.defaultDns)
         assertEquals("172.19.0.1/30", config.tunIpv4Cidr)
         assertEquals("fdfe:dcba:9876::1/126", config.tunIpv6Cidr)
-        assertEquals(listOf("com.rtsoft.growtopia"), config.allowedPackages)
+        assertEquals(listOf("com.iprogramincpp.gtrecomp"), config.allowedPackages)
     }
 
     @Test
@@ -70,7 +70,7 @@ class ConfigAndLifecycleTest {
                   "type": "tun",
                   "tag": "tun-in",
                   "address": ["172.19.0.1/30"],
-                  "include_package": ["com.rtsoft.growtopia"]
+                  "include_package": ["com.iprogramincpp.gtrecomp"]
                 }
               ]
             }
@@ -95,14 +95,14 @@ class ConfigAndLifecycleTest {
             ipv4ExcludeAddresses = listOf(CidrPrefix("192.168.0.0", 16)),
             ipv6ExcludeAddresses = emptyList(),
             dnsServers = listOf("172.19.0.2"),
-            includePackages = listOf("com.rtsoft.growtopia"),
+            includePackages = listOf("com.iprogramincpp.gtrecomp"),
             excludePackages = emptyList()
         )
 
         assertEquals(2, planned.ipv4Routes.size)
         assertEquals(CidrPrefix("1.0.0.0", 8), planned.ipv4Routes.first())
         assertEquals(listOf("172.19.0.2"), planned.dnsServers)
-        assertEquals(listOf("com.rtsoft.growtopia"), planned.allowedPackages)
+        assertEquals(listOf("com.iprogramincpp.gtrecomp"), planned.allowedPackages)
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -119,7 +119,7 @@ class ConfigAndLifecycleTest {
             ipv4ExcludeAddresses = emptyList(),
             ipv6ExcludeAddresses = emptyList(),
             dnsServers = listOf("172.19.0.2"),
-            includePackages = listOf("com.rtsoft.growtopia"),
+            includePackages = listOf("com.iprogramincpp.gtrecomp"),
             excludePackages = emptyList()
         )
     }
